@@ -1,0 +1,6 @@
+*.p8
+.DS_Store
+*.xcodeproj
+*.xcworkspace
+DerivedData/
+build/

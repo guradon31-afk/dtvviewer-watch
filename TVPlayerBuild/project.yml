@@ -1,0 +1,38 @@
+name: TVPlayer
+# Team IDとバンドルIDはリポジトリに書かず、ビルド時にGitHub Secretsから環境変数で渡す
+# (XcodeGenが${...}を展開する)。
+options:
+  deploymentTarget:
+    iOS: "26.0"
+settings:
+  base:
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ${APPLE_TEAM_ID}
+    SWIFT_VERSION: "6.0"
+# さかのぼり保存の動画エンコードをiPhone本体で行う機能(2026-11-25)用。
+# 本家kewlbear/FFmpeg-iOSはffmpeg.o/ffprobe.oの重複シンボルでリンクに失敗するため、
+# ffprobe.oを除去したローカル修正版(Vendor/FFmpeg-iOS、tvplayer_iosのSwiftPM版と
+# 同一)を使う。詳細はVendor/FFmpeg-iOS/Package.swiftのコメント参照。
+packages:
+  FFmpeg-iOS:
+    path: Vendor/FFmpeg-iOS
+targets:
+  TVPlayer:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/TVPlayer
+      - path: Assets.xcassets
+    dependencies:
+      - package: FFmpeg-iOS
+        product: FFmpeg-iOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ${TVPLAYER_BUNDLE_ID}
+        INFOPLIST_FILE: Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "Apple Distribution"
+        PROVISIONING_PROFILE_SPECIFIER: "TVPlayer AppStore"

@@ -1,0 +1,146 @@
+name: TestFlight
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-and-upload:
+    runs-on: macos-26
+    env:
+      SCHEME: DTVViewer
+      KEYCHAIN_NAME: dtvviewer-ci.keychain-db
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          DTVVIEWER_BUNDLE_ID: ${{ secrets.DTVVIEWER_BUNDLE_ID }}
+        run: |
+          # Team IDとバンドルIDはSecretsから渡す(project.ymlの${...}をXcodeGenが展開する)
+          [ -n "$APPLE_TEAM_ID" ] && [ -n "$DTVVIEWER_BUNDLE_ID" ] || { echo "::error::Secret APPLE_TEAM_ID or DTVVIEWER_BUNDLE_ID is not set"; exit 1; }
+          xcodegen generate
+
+      - name: Write App Store Connect API key
+        env:
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: |
+          echo "$ASC_KEY_P8_BASE64" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+
+      - name: Import signing certificate and provisioning profiles
+        env:
+          DIST_CERT_P12_BASE64: ${{ secrets.DIST_CERT_P12_BASE64 }}
+          DIST_CERT_P12_PASSWORD: ${{ secrets.DIST_CERT_P12_PASSWORD }}
+          PROVISIONING_PROFILE_IOS_BASE64: ${{ secrets.PROVISIONING_PROFILE_IOS_BASE64 }}
+          PROVISIONING_PROFILE_WATCH_BASE64: ${{ secrets.PROVISIONING_PROFILE_WATCH_BASE64 }}
+          KEYCHAIN_PASSWORD: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          # Automatic署名は、watchOS埋め込みアーカイブのexportArchiveで配布方法を
+          # 1つも返せなくなる既知の不具合があるため(2026-11-15に切り分け済み)、
+          # Manual署名(事前作成済みのApple Distribution証明書・App Store配布用
+          # プロビジョニングプロファイル)に切り替える。CIの一時キーチェーンに
+          # 証明書をインポートし、プロファイルを所定の場所に配置する。
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_NAME"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_NAME"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_NAME"
+
+          echo "$DIST_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/distribution.p12"
+          security import "$RUNNER_TEMP/distribution.p12" -k "$KEYCHAIN_NAME" -P "$DIST_CERT_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_NAME"
+
+          security list-keychains -d user -s "$KEYCHAIN_NAME" $(security list-keychains -d user | sed 's/"//g')
+
+          PROFILES_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$PROFILES_DIR"
+
+          install_profile() {
+            local b64="$1"
+            local tmp plist uuid
+            tmp=$(mktemp)
+            plist=$(mktemp)
+            echo "$b64" | base64 --decode > "$tmp"
+            security cms -D -i "$tmp" > "$plist"
+            uuid=$(/usr/libexec/PlistBuddy -c "Print :UUID" "$plist")
+            cp "$tmp" "$PROFILES_DIR/$uuid.mobileprovision"
+            rm -f "$tmp" "$plist"
+          }
+          install_profile "$PROVISIONING_PROFILE_IOS_BASE64"
+          install_profile "$PROVISIONING_PROFILE_WATCH_BASE64"
+          ls -la "$PROFILES_DIR"
+
+      - name: Archive
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TVAPP_BASE_URL: ${{ secrets.TVAPP_BASE_URL }}
+        run: |
+          # サーバーURLはソースに書かずSecretsから埋め込む(未設定だとアプリが既定の接続先を持たない)
+          [ -n "$TVAPP_BASE_URL" ] || { echo "::error::Secret TVAPP_BASE_URL is not set"; exit 1; }
+          xcodebuild archive \
+            -scheme "$SCHEME" \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/DTVViewer.xcarchive" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            TVAPP_BASE_URL="$TVAPP_BASE_URL"
+
+      - name: Verify signing identity
+        run: |
+          codesign -dvv "$RUNNER_TEMP/DTVViewer.xcarchive/Products/Applications/DTVViewer.app" 2>&1 | grep -E "Authority|Identifier"
+          codesign -dvv "$RUNNER_TEMP/DTVViewer.xcarchive/Products/Applications/DTVViewer.app/Watch/DTVViewerWatch.app" 2>&1 | grep -E "Authority|Identifier"
+
+      - name: Package IPA manually
+        run: |
+          # exportArchiveはwatchOS埋め込みアーカイブに対して配布方法を1つも返せず、
+          # Manual署名にしても同じ不具合が起きることを確認済み(2026-11-15)。
+          # Manual署名+事前作成済みのApp Store配布用プロファイルでarchive自体は既に
+          # 正しく配布用署名されているので、exportArchiveを使わずそのままIPA化する。
+          APP_PATH="$RUNNER_TEMP/DTVViewer.xcarchive/Products/Applications/DTVViewer.app"
+          PAYLOAD_DIR="$RUNNER_TEMP/Payload"
+          rm -rf "$PAYLOAD_DIR"
+          mkdir -p "$PAYLOAD_DIR"
+          cp -R "$APP_PATH" "$PAYLOAD_DIR/"
+          cd "$RUNNER_TEMP"
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent Payload "$RUNNER_TEMP/DTVViewer.ipa"
+          ls -la "$RUNNER_TEMP/DTVViewer.ipa"
+
+      - name: Upload to TestFlight via altool
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          cp "$RUNNER_TEMP/AuthKey.p8" "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          xcrun altool --upload-app \
+            -f "$RUNNER_TEMP/DTVViewer.ipa" \
+            -t ios \
+            --apiKey "$ASC_KEY_ID" \
+            --apiIssuer "$ASC_ISSUER_ID"
+
+      - name: Clean up secrets
+        if: always()
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+        run: |
+          rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/distribution.p12"
+          rm -f "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          security delete-keychain "$KEYCHAIN_NAME" || true
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-logs
+          path: |
+            ~/Library/Developer/Xcode/DerivedData/**/Logs/**
+            **/*.xcresult
+          if-no-files-found: ignore
