@@ -43,7 +43,7 @@ final class PlaybackManager: ObservableObject {
         currentChannelName = channel.name
         Task {
             do {
-                try configureAudioSession()
+                await configureAudioSession()
                 try await api.selectChannel(serviceId: channel.id)
                 let url = try await api.startLiveHls(audioOnly: false)
                 let item = AVPlayerItem(url: url)
@@ -209,12 +209,25 @@ final class PlaybackManager: ObservableObject {
         Task { await api.stopLiveHls() }
     }
 
-    private func configureAudioSession() throws {
-        // バックグラウンド再生(Watch/Info.plistの WKBackgroundModes=audio)と組み合わせて、
-        // 画面を閉じたりアプリを切り替えても音声が止まらないようにする。
+    /// オーディオセッションを開始する。失敗しても再生自体は止めない
+    /// (「session activation failed」で再生できなくなる不具合の対策、2026-12-18)。
+    private func configureAudioSession() async {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .default)
-        try session.setActive(true)
+        // watchOSの長時間再生の音声は、非同期の activate で開始する必要がある
+        // (画面を閉じても止まらない。出力先はBluetoothイヤホン)。
+        do {
+            try session.setCategory(.playback, mode: .default, policy: .longFormAudio)
+            if try await session.activate(options: []) { return }
+        } catch {
+            print("[audio] longFormAudio activate failed: \(error)")
+        }
+        // イヤホンが無い・選ばれなかった時は、本体スピーカー向けで開始する
+        do {
+            try session.setCategory(.playback, mode: .moviePlayback, policy: .default)
+            try session.setActive(true)
+        } catch {
+            print("[audio] default activate failed: \(error)")
+        }
     }
 
     private func updateNowPlayingInfo() {
