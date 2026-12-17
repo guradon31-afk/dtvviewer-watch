@@ -54,10 +54,71 @@ final class PlaybackManager: ObservableObject {
                 hasEverAdvanced = false
                 startPlaybackWatchdog()
                 updateNowPlayingInfo()
+                restartCaptionPolling()
             } catch {
                 errorMessage = error.localizedDescription
             }
             isLoading = false
+        }
+    }
+
+    // MARK: - 字幕(2026-12-17、ユーザー要望「字幕表示機能つけて 動画と被らないように
+    // 表示して 再生重くなったらはずすかも」)
+
+    /// 映像の下の帯に表示する、今映っている場面の字幕。
+    @Published private(set) var captionText = ""
+
+    /// 字幕のオン/オフ。重くなったら画面のボタンで切れるようにし、オフの間は
+    /// サーバーへ字幕を取りに行かない。
+    @Published var captionsEnabled = UserDefaults.standard.object(forKey: "dtvviewer.captionsEnabled") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(captionsEnabled, forKey: "dtvviewer.captionsEnabled")
+            restartCaptionPolling()
+        }
+    }
+
+    private var captionTask: Task<Void, Never>?
+    private var captions: [LiveCaption] = []
+    /// サーバーの時計 - Watchの時計。再生位置の実時刻が取れない時の推定に使う。
+    private var serverClockOffset: Double = 0
+
+    /// 字幕はサーバーが受信した時刻付きで届く。HLSの再生は実際の放送より遅れるため、
+    /// 再生中の映像の実時刻(HLSの#EXT-X-PROGRAM-DATE-TIME、サーバーの時計)以前で
+    /// 最後の字幕を表示する。
+    private func restartCaptionPolling() {
+        captionTask?.cancel()
+        captionTask = nil
+        captions = []
+        captionText = ""
+        guard captionsEnabled, currentChannel != nil else { return }
+        captionTask = Task { [weak self] in
+            var lastFetch = Date.distantPast
+            while !Task.isCancelled {
+                guard let self else { return }
+                if Date().timeIntervalSince(lastFetch) >= 2 {
+                    lastFetch = Date()
+                    if let response = try? await self.api.getLiveCaptions(), !Task.isCancelled {
+                        self.serverClockOffset = response.serverTime - Date().timeIntervalSince1970
+                        self.captions = response.captions
+                    }
+                }
+                self.updateCaptionText()
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+        }
+    }
+
+    private func updateCaptionText() {
+        let playingAt: Double
+        if let date = player.currentItem?.currentDate() {
+            playingAt = date.timeIntervalSince1970
+        } else {
+            // 実時刻が取れない時は、HLSのおおよその遅れ(数秒)を引いた現在時刻で代用する。
+            playingAt = Date().timeIntervalSince1970 + serverClockOffset - 8
+        }
+        let text = captions.last(where: { $0.t <= playingAt })?.text ?? ""
+        if text != captionText {
+            captionText = text
         }
     }
 
@@ -135,6 +196,7 @@ final class PlaybackManager: ObservableObject {
         isPlaying = false
         currentChannelName = nil
         currentChannel = nil
+        restartCaptionPolling()
         watchdogTimer?.invalidate()
         watchdogTimer = nil
         lastWatchdogPlayheadSeconds = nil

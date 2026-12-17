@@ -132,6 +132,13 @@ final class APIClient: Sendable {
         return try JSONDecoder().decode([String: NowPlayingProgram].self, from: data)
     }
 
+    /// 選局中チャンネルの直近(約2分)の字幕。
+    func getLiveCaptions() async throws -> LiveCaptionsResponse {
+        let (data, http) = try await performRequest { base in URLRequest(url: base.appendingPathComponent("/api/captions/live")) }
+        guard (200..<300).contains(http.statusCode) else { throw APIError.badStatus(http.statusCode) }
+        return try JSONDecoder().decode(LiveCaptionsResponse.self, from: data)
+    }
+
     private struct Ack: Decodable { let status: String }
     private struct HlsStartResponse: Decodable { let status: String; let playlist: String }
 

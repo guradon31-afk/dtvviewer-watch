@@ -16,3 +16,20 @@ struct NowPlayingProgram: Codable {
     let title: String
     let end: String
 }
+
+/// /api/captions/liveの1件分。tはサーバーが字幕を受信した時刻(UNIX秒)、
+/// textが空なら字幕の消去を表す。
+struct LiveCaption: Codable {
+    let t: Double
+    let text: String
+}
+
+struct LiveCaptionsResponse: Codable {
+    let serverTime: Double
+    let captions: [LiveCaption]
+
+    enum CodingKeys: String, CodingKey {
+        case serverTime = "server_time"
+        case captions
+    }
+}

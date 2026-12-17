@@ -175,12 +175,35 @@ struct PlayerView: View {
                 ProgressView("接続中...")
             } else if let errorMessage = playback.errorMessage {
                 Text(errorMessage).font(.caption).foregroundStyle(.red).multilineTextAlignment(.center).padding()
+            } else if playback.captionsEnabled {
+                // 字幕は映像に重ねず、映像の下の帯に出す(2026-12-17、ユーザー要望
+                // 「動画と被らないように表示して」)。字幕が無い時も帯の高さを保ち、
+                // 字幕の出入りで映像の位置が動かないようにする。
+                VStack(spacing: 4) {
+                    VideoPlayer(player: playback.player)
+                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                    Text(playback.captionText)
+                        .font(.system(size: 13))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(3)
+                        .minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity, minHeight: 50, alignment: .top)
+                }
             } else {
                 VideoPlayer(player: playback.player)
                     .ignoresSafeArea(edges: .bottom)
             }
         }
         .navigationTitle(channel.name)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    playback.captionsEnabled.toggle()
+                } label: {
+                    Image(systemName: playback.captionsEnabled ? "captions.bubble.fill" : "captions.bubble")
+                }
+            }
+        }
         .onAppear {
             // バックグラウンド再生を有効にしている以上、画面を離れただけで止めると
             // 矛盾する。別チャンネルを開いた時だけ作り直す。
