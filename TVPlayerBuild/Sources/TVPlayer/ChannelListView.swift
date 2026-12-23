@@ -10,6 +10,7 @@ struct ChannelListView: View {
     @State private var category: ChannelCategory = .all
     @State private var isLoading = true
     @State private var errorMessage: String?
+    @Environment(\.scenePhase) private var scenePhase
 
     private var filtered: [Channel] {
         let byCategory: [Channel]
@@ -48,7 +49,31 @@ struct ChannelListView: View {
             .navigationTitle("ライブ")
             .searchable(text: $search, prompt: "チャンネルを検索")
         }
-        .task { await load() }
+        .task {
+            await load()
+            await autoRefreshNow()
+        }
+        // アプリに戻ってきた時も、放送中の番組を取り直す
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await refreshNow() } }
+        }
+    }
+
+    /// 放送中の番組情報を自動で更新し続ける(2026-12-24、ユーザー要望「放送中の番組情報更新する機能」)。
+    /// 一番早く終わる番組の終了直後に取り直し、それ以外も最低1分おきに取り直す。
+    private func autoRefreshNow() async {
+        while !Task.isCancelled {
+            let now = Int(Date().timeIntervalSince1970)
+            let nextEnd = nowMap.values.compactMap(\.endTs).filter { $0 > now }.min()
+            let wait = nextEnd.map { min(max($0 - now + 3, 5), 60) } ?? 60
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled else { return }
+            await refreshNow()
+        }
+    }
+
+    private func refreshNow() async {
+        if let fresh = try? await APIClient.shared.getNow() { nowMap = fresh }
     }
 
     private var channelList: some View {
@@ -66,6 +91,17 @@ struct ChannelListView: View {
                             if let now = nowMap[String(ch.id)] {
                                 Text("\(now.title)（〜\(now.end)）")
                                     .font(.caption).foregroundStyle(.secondary)
+                                if let start = now.startTs, let end = now.endTs, end > start {
+                                    // 番組の進み具合
+                                    ProgressView(value: min(max(Date().timeIntervalSince1970 - Double(start), 0),
+                                                            Double(end - start)),
+                                                 total: Double(end - start))
+                                        .tint(.secondary)
+                                }
+                                if let next = now.nextTitle, let at = now.nextStart {
+                                    Text("次: \(at)〜 \(next)")
+                                        .font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                                }
                             } else {
                                 Text(ch.type).font(.caption).foregroundStyle(.secondary)
                             }

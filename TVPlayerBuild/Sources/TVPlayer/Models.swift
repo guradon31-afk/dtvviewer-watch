@@ -69,6 +69,101 @@ extension Channel {
 struct NowPlayingProgram: Codable {
     let title: String
     let end: String
+    /// 番組の開始・終了(UNIX秒)と次の番組。古いサーバーでは無いので省略可能
+    var startTs: Int?
+    var endTs: Int?
+    var nextTitle: String?
+    var nextStart: String?
+
+    enum CodingKeys: String, CodingKey {
+        case title, end
+        case startTs = "start_ts", endTs = "end_ts", nextTitle = "next_title", nextStart = "next_start"
+    }
+}
+
+// MARK: - 番組表・録画予約(EDCB)
+
+struct EPGResponse: Codable {
+    let start: Int
+    let end: Int
+    let services: [EPGService]
+}
+
+struct EPGService: Codable, Identifiable, Hashable {
+    let id: Int
+    let name: String
+    let onid: Int
+    let tsid: Int
+    let sid: Int
+    let events: [EPGEvent]
+}
+
+struct EPGEvent: Codable, Identifiable, Hashable {
+    let eid: Int
+    let title: String
+    let start: Int?
+    let duration: Int?
+    let genre: String?
+    let reserveId: Int?
+    var id: Int { eid }
+
+    enum CodingKeys: String, CodingKey {
+        case eid, title, start, duration, genre
+        case reserveId = "reserve_id"
+    }
+
+    var startDate: Date? { start.map { Date(timeIntervalSince1970: TimeInterval($0)) } }
+    var endDate: Date? {
+        guard let start, let duration else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(start + duration))
+    }
+    var isOnAir: Bool {
+        guard let s = startDate, let e = endDate else { return false }
+        let now = Date()
+        return s <= now && now < e
+    }
+}
+
+struct EPGEventDetail: Codable {
+    let eid: Int
+    let title: String
+    let start: Int?
+    let duration: Int?
+    let genre: String?
+    let reserveId: Int?
+    let onid: Int
+    let tsid: Int
+    let sid: Int
+    let channelId: Int
+    let text: String
+    let extText: String
+
+    enum CodingKeys: String, CodingKey {
+        case eid, title, start, duration, genre, onid, tsid, sid, text
+        case reserveId = "reserve_id", channelId = "channel_id", extText = "ext_text"
+    }
+}
+
+struct Reserve: Codable, Identifiable, Hashable {
+    let reserveId: Int
+    let title: String
+    let start: Int?
+    let duration: Int
+    let stationName: String
+    let onid: Int
+    let tsid: Int
+    let sid: Int
+    let eid: Int
+    let channelId: Int
+    /// 0=問題なし 1=一部だけ録画できる 2=チューナー不足で録画できない
+    let overlapMode: Int
+    var id: Int { reserveId }
+
+    enum CodingKeys: String, CodingKey {
+        case title, start, duration, onid, tsid, sid, eid
+        case reserveId = "reserve_id", stationName = "station_name", channelId = "channel_id",
+             overlapMode = "overlap_mode"
+    }
 }
 
 struct Recording: Codable, Identifiable, Hashable {

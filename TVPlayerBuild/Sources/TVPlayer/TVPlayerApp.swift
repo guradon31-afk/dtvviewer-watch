@@ -32,6 +32,8 @@ struct RootView: View {
             TabView {
                 ChannelListView(showPlayerSheet: $showPlayerSheet)
                     .tabItem { Label("ライブ", systemImage: "tv") }
+                EPGView(showPlayerSheet: $showPlayerSheet)
+                    .tabItem { Label("番組表", systemImage: "calendar") }
                 RecordingListView(showPlayerSheet: $showPlayerSheet)
                     .tabItem { Label("録画", systemImage: "list.bullet") }
                 // 写真ライブラリの動画を無劣化(再エンコードなし)でトリミングする独立した

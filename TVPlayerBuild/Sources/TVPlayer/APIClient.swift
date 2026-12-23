@@ -231,6 +231,33 @@ final class APIClient: Sendable {
         try await request("/api/now")
     }
 
+    // MARK: - 番組表・録画予約(EDCB)
+
+    /// 番組表。type は GR/BS/CS、start は UNIX秒(省略時はサーバーが今の1時間前にする)
+    func getEPG(type: String, start: Int? = nil, hours: Int = 12) async throws -> EPGResponse {
+        var query = ["type": type, "hours": String(hours)]
+        if let start { query["start"] = String(start) }
+        return try await request("/api/epg", query: query, long: true)
+    }
+
+    func getEvent(onid: Int, tsid: Int, sid: Int, eid: Int) async throws -> EPGEventDetail {
+        try await request("/api/epg/event/\(onid)/\(tsid)/\(sid)/\(eid)")
+    }
+
+    func getReserves() async throws -> [Reserve] {
+        try await request("/api/reserves")
+    }
+
+    func addReserve(onid: Int, tsid: Int, sid: Int, eid: Int) async throws -> Reserve {
+        // 同じ番組を二重に予約しても、サーバー側が既存の予約を返すだけなので再試行してよい
+        try await request("/api/reserves/\(onid)/\(tsid)/\(sid)/\(eid)", method: "POST")
+    }
+
+    func deleteReserve(_ reserveId: Int) async throws {
+        struct Ack: Decodable { let status: String }
+        let _: Ack = try await request("/api/reserves/\(reserveId)", method: "DELETE")
+    }
+
     // MARK: - 録画一覧
 
     func getRecordings() async throws -> [Recording] {
