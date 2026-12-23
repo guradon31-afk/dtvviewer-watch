@@ -115,14 +115,16 @@ struct ChannelListView: View {
     }
 
     private func load() async {
+        // チャンネル一覧と放送中の番組を同時に取り、一覧が取れた時点ですぐ表示する
+        async let nowTask = try? APIClient.shared.getNow()
         do {
             channels = try await APIClient.shared.getChannels()
-            nowMap = try await APIClient.shared.getNow()
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
         }
         isLoading = false
+        if let now = await nowTask { nowMap = now }
     }
 }
 

@@ -75,23 +75,56 @@ final class APIClient: Sendable {
         // のハンドシェイクがコールドスタートから間に合わないことがあった
         // (2026-11-17、ユーザー報告「iPhone側もtailscale繋げてると見れなくなる」)。
         // 両方同時に試して、速い方・繋がった方を使う。
-        async let lanReachable = baseURLString != lanBaseURL ? canReach(lanBaseURL) : false
-        async let primaryReachable = canReach(baseURLString)
-        async let fallbackReachable = baseURLString != fallbackBaseURL ? canReach(fallbackBaseURL) : false
-        let (lanOk, primaryOk, fallbackOk) = await (lanReachable, primaryReachable, fallbackReachable)
-        // LANに直接届くなら、自宅にいるということなので最優先で使う
-        // (Funnel経由の遠回りより確実に速く・安定する)。
-        if lanOk {
-            resolvedBaseURLString = lanBaseURL
-            return lanBaseURL
+        // 3つを同時に試し、結果が出た順に判断する。以前は3つ全部の結果を待っていたため、
+        // 外出先では届かない自宅LANの確認がタイムアウト(8秒)するまで毎回待たされ、
+        // チャンネル一覧の表示が遅かった(2026-12-24、ユーザー要望「ライブのチャンネル表示の
+        // 速度もう少し速く」)。LANが通ればすぐLAN、公開URLが通ったらLANを最大0.8秒だけ待つ。
+        enum Route { case lan, primary, fallback }
+        let lan = lanBaseURL, primary = baseURLString, fallback = fallbackBaseURL
+        let chosen: Route? = await withTaskGroup(of: (Route, Bool).self) { group in
+            if primary != lan { group.addTask { (.lan, await self.canReach(lan)) } }
+            group.addTask { (.primary, await self.canReach(primary)) }
+            if primary != fallback { group.addTask { (.fallback, await self.canReach(fallback)) } }
+            var primaryOk = false, fallbackOk = false, lanDone = primary == lan
+            var primaryDeadline: Date?
+            while let (route, ok) = await group.next() {
+                switch route {
+                case .lan:
+                    lanDone = true
+                    if ok { group.cancelAll(); return .lan }
+                case .primary: primaryOk = ok
+                case .fallback: fallbackOk = ok
+                }
+                if primaryOk {
+                    if lanDone { group.cancelAll(); return .primary }
+                    // LANの結果を少しだけ待つ(自宅ならすぐ返ってくる)
+                    if primaryDeadline == nil {
+                        primaryDeadline = Date().addingTimeInterval(0.8)
+                        group.addTask {
+                            try? await Task.sleep(for: .milliseconds(800))
+                            return (.primary, true)
+                        }
+                    } else if let d = primaryDeadline, Date() >= d {
+                        group.cancelAll(); return .primary
+                    }
+                }
+            }
+            if primaryOk { return .primary }
+            if fallbackOk { return .fallback }
+            return nil
         }
-        if primaryOk {
-            resolvedBaseURLString = baseURLString
-            return baseURLString
-        }
-        if fallbackOk {
-            resolvedBaseURLString = fallbackBaseURL
-            return fallbackBaseURL
+        switch chosen {
+        case .lan:
+            resolvedBaseURLString = lan
+            return lan
+        case .primary:
+            resolvedBaseURLString = primary
+            return primary
+        case .fallback:
+            resolvedBaseURLString = fallback
+            return fallback
+        case nil:
+            break
         }
         // どちらの疎通確認も時間内に成功と判定できなかった場合、実際のリクエストは
         // もっと長いタイムアウトを使うため、まだ間に合う可能性があるほうに賭ける。
@@ -238,6 +271,12 @@ final class APIClient: Sendable {
         var query = ["type": type, "hours": String(hours)]
         if let start { query["start"] = String(start) }
         return try await request("/api/epg", query: query, long: true)
+    }
+
+    func searchEPG(_ q: String, type: String? = nil) async throws -> [EPGSearchHit] {
+        var query = ["q": q]
+        if let type { query["type"] = type }
+        return try await request("/api/epg/search", query: query, long: true)
     }
 
     func getEvent(onid: Int, tsid: Int, sid: Int, eid: Int) async throws -> EPGEventDetail {

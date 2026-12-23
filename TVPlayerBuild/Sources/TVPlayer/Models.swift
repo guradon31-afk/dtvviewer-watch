@@ -124,6 +124,24 @@ struct EPGEvent: Codable, Identifiable, Hashable {
     }
 }
 
+/// 番組検索の1件
+struct EPGSearchHit: Codable, Identifiable {
+    struct Service: Codable {
+        let id: Int
+        let name: String
+        let type: String
+        let onid: Int
+        let tsid: Int
+        let sid: Int
+        var asService: EPGService {
+            EPGService(id: id, name: name, onid: onid, tsid: tsid, sid: sid, events: [])
+        }
+    }
+    let service: Service
+    let event: EPGEvent
+    var id: String { "\(service.id)-\(event.eid)" }
+}
+
 struct EPGEventDetail: Codable {
     let eid: Int
     let title: String

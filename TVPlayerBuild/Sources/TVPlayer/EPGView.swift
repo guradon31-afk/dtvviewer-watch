@@ -26,6 +26,9 @@ struct EPGView: View {
     @State private var selected: SelectedEvent?
     @State private var showReserves = false
     @State private var now = Date()
+    @State private var query = ""
+    @State private var searchResults: [EPGSearchHit]?
+    @State private var searching = false
 
     /// 表示する時間の長さ
     private static let hours = 12
@@ -59,8 +62,16 @@ struct EPGView: View {
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
                 .padding(.bottom, 6)
-                content
+                if !query.isEmpty, searchResults != nil || searching {
+                    searchList
+                } else {
+                    content
+                }
             }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "番組を検索")
+            .onSubmit(of: .search) { Task { await search() } }
+            .onChange(of: query) { _, q in if q.isEmpty { searchResults = nil } }
+            .onChange(of: kind) { _, _ in if !query.isEmpty { Task { await search() } } }
             .navigationTitle("番組表")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -82,7 +93,10 @@ struct EPGView: View {
             }
             .sheet(item: $selected) { sel in
                 EPGEventSheet(service: sel.service, event: sel.event, showPlayerSheet: $showPlayerSheet) {
-                    Task { await load() }
+                    Task {
+                        await load()
+                        if searchResults != nil { await search() }
+                    }
                 }
                 .environmentObject(playback)
             }
@@ -171,8 +185,9 @@ struct EPGView: View {
                     let top = max(0, CGFloat(s.timeIntervalSince(origin) / 60) * Self.pointsPerMinute)
                     let bottom = min(height, CGFloat(e.timeIntervalSince(origin) / 60) * Self.pointsPerMinute)
                     if bottom > top {
-                        eventCell(event, start: s)
+                        eventCell(event, start: s, height: bottom - top)
                             .frame(width: Self.columnWidth - 2, height: bottom - top, alignment: .topLeading)
+                            .clipped()  // 短い番組(1分のPRなど)の文字が下の番組にはみ出さないように
                             .offset(x: 1, y: top)
                             .onTapGesture { selected = SelectedEvent(service: service, event: event) }
                     }
@@ -183,17 +198,25 @@ struct EPGView: View {
         .clipped()
     }
 
-    private func eventCell(_ event: EPGEvent, start: Date) -> some View {
+    private func eventCell(_ event: EPGEvent, start: Date, height: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: 3) {
-                Text(start.formatted(.dateTime.hour().minute())).font(.caption2.bold())
-                if event.reserveId != nil {
-                    Image(systemName: "record.circle.fill").font(.caption2).foregroundStyle(.red)
+            if height >= 30 {
+                HStack(spacing: 3) {
+                    Text(start.formatted(.dateTime.hour().minute())).font(.caption2.bold())
+                    if event.reserveId != nil {
+                        Image(systemName: "record.circle.fill").font(.caption2).foregroundStyle(.red)
+                    }
                 }
+                Text(event.title).font(.caption2).lineLimit(max(1, Int((height - 18) / 13)))
+            } else if height >= 12 {
+                // 数分の短い番組: 1行だけ
+                Text("\(start.formatted(.dateTime.hour().minute())) \(event.title)")
+                    .font(.system(size: 9)).lineLimit(1)
             }
-            Text(event.title).font(.caption2).lineLimit(nil)
+            // さらに短いもの(1分のPRなど)は色の帯だけ。押せば詳細が出る
         }
-        .padding(3)
+        .padding(.horizontal, 3)
+        .padding(.vertical, height >= 30 ? 3 : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(cellColor(event), in: RoundedRectangle(cornerRadius: 4))
         .overlay(RoundedRectangle(cornerRadius: 4)
@@ -237,6 +260,46 @@ struct EPGView: View {
 
     private func dayLabel(_ offset: Int) -> String {
         dayStart(offset).formatted(.dateTime.month().day().weekday(.short)) + " 朝から"
+    }
+
+    /// 検索結果(これから放送する番組、選んでいる区分の中から)
+    @ViewBuilder
+    private var searchList: some View {
+        if searching && searchResults == nil {
+            ProgressView("検索中...").frame(maxHeight: .infinity)
+        } else if let results = searchResults, results.isEmpty {
+            SimpleErrorView("「\(query)」に合う番組はありません").frame(maxHeight: .infinity)
+        } else if let results = searchResults {
+            List(results) { hit in
+                Button {
+                    selected = SelectedEvent(service: hit.service.asService, event: hit.event)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            if hit.event.isOnAir { Text("放送中").font(.caption2.bold()).foregroundStyle(.red) }
+                            if hit.event.reserveId != nil {
+                                Image(systemName: "record.circle.fill").font(.caption2).foregroundStyle(.red)
+                            }
+                            Text(hit.event.title).font(.subheadline).lineLimit(2)
+                        }
+                        if let s = hit.event.startDate, let e = hit.event.endDate {
+                            Text("\(s.formatted(.dateTime.month().day().weekday(.short).hour().minute()))〜\(e.formatted(.dateTime.hour().minute()))  \(hit.service.name)")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .foregroundStyle(.primary)
+            }
+            .listStyle(.plain)
+        }
+    }
+
+    private func search() async {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return }
+        searching = true
+        defer { searching = false }
+        searchResults = (try? await APIClient.shared.searchEPG(q, type: kind.rawValue)) ?? []
     }
 
     private func load() async {
