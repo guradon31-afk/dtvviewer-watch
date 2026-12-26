@@ -176,6 +176,51 @@ final class APIClient: Sendable {
         return URL(string: baseString + decoded.playlist)!
     }
 
+    // MARK: - 番組表・録画予約
+
+    private func getJSON<T: Decodable>(_ path: String, query: [URLQueryItem] = [], method: String = "GET") async throws -> T {
+        let (data, http) = try await performRequest { base in
+            var comps = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
+            if !query.isEmpty { comps.queryItems = query }
+            var req = URLRequest(url: comps.url!)
+            req.httpMethod = method
+            return req
+        }
+        guard (200..<300).contains(http.statusCode) else { throw APIError.badStatus(http.statusCode) }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    /// 番組表(今から hours 時間分)。type は GR/BS/CS
+    func getEPG(type: String, hours: Int = 24) async throws -> [EPGService] {
+        let start = Int64(Date().timeIntervalSince1970) - 1800
+        let r: EPGResponse = try await getJSON("/api/epg", query: [
+            URLQueryItem(name: "type", value: type), URLQueryItem(name: "start", value: String(start)),
+            URLQueryItem(name: "hours", value: String(hours)),
+        ])
+        return r.services
+    }
+
+    func searchEPG(_ q: String) async throws -> [EPGSearchHit] {
+        try await getJSON("/api/epg/search", query: [URLQueryItem(name: "q", value: q)])
+    }
+
+    func getEvent(_ s: EPGService, _ e: EPGEvent) async throws -> EPGEventDetail {
+        try await getJSON("/api/epg/event/\(s.onid)/\(s.tsid)/\(s.sid)/\(e.eid)")
+    }
+
+    func getReserves() async throws -> [Reserve] {
+        try await getJSON("/api/reserves")
+    }
+
+    func addReserve(_ s: EPGService, _ e: EPGEvent) async throws -> Reserve {
+        // 同じ番組を二重に予約しても既存の予約が返るだけなので、再試行しても安全
+        try await getJSON("/api/reserves/\(s.onid)/\(s.tsid)/\(s.sid)/\(e.eid)", method: "POST")
+    }
+
+    func deleteReserve(_ id: Int64) async throws {
+        let _: Ack = try await getJSON("/api/reserves/\(id)", method: "DELETE")
+    }
+
     func stopLiveHls() async {
         _ = try? await performRequest { base in
             var req = URLRequest(url: base.appendingPathComponent("/api/rewind/hls/stop"))

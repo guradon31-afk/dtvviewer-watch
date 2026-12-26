@@ -72,14 +72,23 @@ struct ContentView: View {
                     }
                     .padding()
                 } else {
-                    List(ChannelCategory.allCases) { category in
-                        NavigationLink(category.rawValue) {
-                            ChannelCategoryListView(
-                                title: category.rawValue,
-                                channels: channels(for: category),
-                                nowTitles: nowTitles,
-                                onReloadNow: { await reloadNow() }
-                            )
+                    List {
+                        Section {
+                            ForEach(ChannelCategory.allCases) { category in
+                                NavigationLink(category.rawValue) {
+                                    ChannelCategoryListView(
+                                        title: category.rawValue,
+                                        channels: channels(for: category),
+                                        nowTitles: nowTitles,
+                                        onReloadNow: { await reloadNow() }
+                                    )
+                                }
+                            }
+                        }
+                        Section {
+                            NavigationLink { EPGHomeView() } label: { Label("番組表", systemImage: "calendar") }
+                            NavigationLink { EPGSearchView() } label: { Label("番組検索", systemImage: "magnifyingglass") }
+                            NavigationLink { ReserveListView() } label: { Label("録画予約", systemImage: "record.circle") }
                         }
                     }
                 }
